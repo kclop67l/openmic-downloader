@@ -1,0 +1,61 @@
+name: fetch-openmic
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  fetch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Download OpenMIC-2018 without account
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p assets
+
+          if curl -fL --retry 3 --connect-timeout 30 \
+            -o openmic.tgz \
+            "https://zenodo.org/record/1432913/files/openmic-2018-v1.0.0.tgz?download=1"; then
+            echo "Downloaded from Zenodo"
+            split -b 1500M openmic.tgz assets/openmic-part-
+            (cd assets && sha256sum openmic-part-* > SHA256SUMS.txt)
+          else
+            echo "Zenodo failed, trying HuggingFace anonymously..."
+            rm -f openmic.tgz
+            python -m pip install -q -U huggingface_hub
+            python - <<'PY'
+          from huggingface_hub import hf_hub_download
+
+          for name in ("data/shard_train_0.parquet", "data/shard_test_0.parquet"):
+              path = hf_hub_download(
+                  repo_id="CPJKU/openmic",
+                  repo_type="dataset",
+                  filename=name,
+                  local_dir="hf_openmic",
+              )
+              print("downloaded:", path)
+          PY
+            cp hf_openmic/data/shard_train_0.parquet hf_openmic/data/shard_test_0.parquet assets/
+            (cd assets && sha256sum shard_*.parquet > SHA256SUMS.txt)
+          fi
+
+          ls -lh assets
+
+      - name: Publish release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view openmic-2018 >/dev/null 2>&1 || \
+            gh release create openmic-2018 \
+              --title "OpenMIC-2018" \
+              --notes "OpenMIC-2018, CC BY 4.0"
+          gh release upload openmic-2018 assets/* --clobber
